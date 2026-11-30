@@ -13,26 +13,59 @@ assert(!app.includes('milft-tournois-partage-55e44')&&!app.includes('https://www
 assert(app.includes('./multimatch-emulator-sdk-test-only.mjs'));
 assert(app.includes('./multimatch-emulator-config-test-only.mjs'));
 async function main(){
- const {server,origin}=await startMultimatchPreview();
+ const testCert=process.env.MILFT_TEST_TLS_CERT;
+ const tls=testCert?{cert:fs.readFileSync(testCert),key:fs.readFileSync(process.env.MILFT_TEST_TLS_KEY)}:undefined;
+ const {server,origin}=await startMultimatchPreview(0,tls);
  const env=await initializeTestEnvironment({projectId,
   database:{host:'127.0.0.1',port:9000,rules}});
  const browser=await chromium.launch({headless:true});
  const phone=await browser.newContext({viewport:{width:412,height:915},
-  isMobile:true,hasTouch:true,serviceWorkers:'block'});
- const pc=await browser.newContext({viewport:{width:1366,height:768},serviceWorkers:'block'});
+  isMobile:true,hasTouch:true,serviceWorkers:'block',ignoreHTTPSErrors:Boolean(tls)});
+ const pc=await browser.newContext({viewport:{width:1366,height:768},serviceWorkers:'block',ignoreHTTPSErrors:Boolean(tls)});
  const errors=[];
+ const network=new Map();
+ for(const context of [phone,pc]){
+  const state={offline:false,sockets:new Set()};
+  network.set(context,state);
+  if(tls)await context.routeWebSocket('**/*',socket=>{
+   const expected=origin.replace(/^https:/,'wss:');
+   if(new URL(socket.url()).origin!==expected||state.offline){socket.close();return;}
+   const upstream=socket.connectToServer();
+   const pair={socket,upstream};
+   state.sockets.add(pair);
+   socket.onClose(()=>{state.sockets.delete(pair);upstream.close();});
+   upstream.onClose(()=>{state.sockets.delete(pair);socket.close();});
+  });
+ }
+ async function setOffline(context,offline){
+  const state=network.get(context);
+  state.offline=offline;
+  await context.setOffline(offline);
+  if(offline){
+   // Playwright's HTTP offline switch may leave an established WebSocket open.
+   for(const {socket,upstream} of state.sockets){
+    socket.close();
+    upstream.close();
+   }
+   state.sockets.clear();
+  }
+ }
  try{
   await env.clearDatabase();
   for(const context of [phone,pc]){
    await context.route('**/*',route=>{
     const url=route.request().url();
-    if(url.startsWith(origin+'/')||url.startsWith('http://127.0.0.1:9099/')||url.startsWith('http://127.0.0.1:9000/'))
+    if(url.startsWith(origin+'/')||(!tls&&(url.startsWith('http://127.0.0.1:9099/')||url.startsWith('http://127.0.0.1:9000/'))))
       return route.continue();
     return route.abort();
    });
   }
   const samsung=await phone.newPage(),desktop=await pc.newPage();
-  for(const page of [samsung,desktop])page.on('pageerror',e=>errors.push(e.message));
+  const websocketOrigins=new Map([[samsung,[]],[desktop,[]]]);
+  for(const page of [samsung,desktop]){
+   page.on('pageerror',e=>errors.push(e.message));
+   if(tls)page.on('websocket',socket=>websocketOrigins.get(page).push(new URL(socket.url()).origin));
+  }
   const url=origin+'/v2/mobile-multimatch-emulator.html';
   await Promise.all([samsung.goto(url),desktop.goto(url)]);
   await Promise.all([samsung.locator('#signIn').waitFor({state:'visible'}),
@@ -124,7 +157,7 @@ async function main(){
   assert.equal(remote.courtB.updatedBy,uidPc);
   // PC offline on demo, Samsung confirms a different demo score.
   await desktop.locator('#matchSelect').selectOption('demo');
-  await pc.setOffline(true);
+  await setOffline(pc,true);
   await desktop.locator('#home').fill('6');
   await desktop.locator('#away').fill('4');
   await desktop.locator('#send').click();
@@ -133,7 +166,7 @@ async function main(){
   await samsung.locator('#away').fill('5');
   await samsung.locator('#send').click();
   await samsung.locator('#score').getByText('7 : 5').waitFor({timeout:20000});
-  await pc.setOffline(false);
+  await setOffline(pc,false);
   await desktop.locator('#score').getByText('7 : 5').waitFor({timeout:20000});
   await desktop.locator('#queue').getByText('1 conflit(s)',{exact:false}).waitFor({timeout:20000});
   assert.match(await desktop.locator('#conflicts').innerText(),/Match demo/);
@@ -156,7 +189,7 @@ async function main(){
   // MAJ95 : panne dans l'autre sens. Le Samsung conserve courtB hors ligne
   // tandis que le PC poursuit demo sans verrou de tournoi.
   await samsung.locator('#matchSelect').selectOption('courtB');
-  await phone.setOffline(true);
+  await setOffline(phone,true);
   // MAJ96 : 5–4 échoue pour une belle (écart insuffisant).
   await samsung.locator('#home').fill('5');await samsung.locator('#away').fill('4');
   await samsung.locator('#send').click();
@@ -177,7 +210,7 @@ async function main(){
   await desktop.locator('#away').fill('6');
   await desktop.locator('#send').click();
   await desktop.locator('#score').getByText('8 : 6').waitFor({timeout:20000});
-  await phone.setOffline(false);
+  await setOffline(phone,false);
   await samsung.locator('#score').getByText('8 : 7').waitFor({timeout:20000});
   await samsung.locator('#queue').getByText('0 en attente',{exact:false}).waitFor();
   await samsung.locator('#queue').getByText('0 conflit(s)',{exact:false}).waitFor();
@@ -197,7 +230,7 @@ async function main(){
 
   // MAJ95 : même score déposé par les deux appareils. Le brouillon local
   // est acquitté sans changer la version ni l'auteur confirmé sur PC.
-  await phone.setOffline(true);
+  await setOffline(phone,true);
   await samsung.locator('#home').fill('5');
   await samsung.locator('#away').fill('3');
   await samsung.locator('#send').click();
@@ -207,7 +240,7 @@ async function main(){
   await desktop.locator('#away').fill('3');
   await desktop.locator('#send').click();
   await desktop.locator('#score').getByText('5 : 3').waitFor({timeout:20000});
-  await phone.setOffline(false);
+  await setOffline(phone,false);
   await samsung.locator('#score').getByText('5 : 3').waitFor({timeout:20000});
   await samsung.locator('#queue').getByText('0 en attente',{exact:false}).waitFor();
   await samsung.locator('#queue').getByText('0 conflit(s)',{exact:false}).waitFor();
@@ -432,7 +465,7 @@ async function main(){
   await reconnectTab.locator('#matchSelect').locator('option[value="reconnect102"]').waitFor({state:'attached'});
   await desktop.locator('#matchSelect').selectOption('reconnect102');
   await reconnectTab.locator('#matchSelect').selectOption('reconnect102');
-  await pc.setOffline(true);
+  await setOffline(pc,true);
   await desktop.locator('#home').fill('5');
   await desktop.locator('#away').fill('2');
   await desktop.locator('#draftNotice').getByText('Brouillon non envoyé',{exact:false}).waitFor();
@@ -466,7 +499,7 @@ async function main(){
    remote=(await ctx.database(databaseURL).ref('v2Trials/'+room+'/matches/reconnect102').once('value')).val();
   });
   assert.equal(remote.version,0,'Offline score not yet transmitted');
-  await pc.setOffline(false);
+  await setOffline(pc,false);
   await reconnectTab.locator('#score').getByText('5 : 3').waitFor({timeout:20000});
   await reconnectTab.locator('#queue').getByText('0 en attente',{exact:false}).waitFor({timeout:20000});
   // Un conflit ancien sur demo reste volontairement conservé : vérifier uniquement reconnect102.
@@ -502,7 +535,7 @@ async function main(){
    await samsung.locator('#matchSelect').locator('option[value="'+mid+'"]').waitFor({state:'attached'});
    await desktop.locator('#matchSelect').locator('option[value="'+mid+'"]').waitFor({state:'attached'});
   }
-  await phone.setOffline(true);
+  await setOffline(phone,true);
   for(const [mid,a,b] of [['late103A','5','2'],['late103B','6','4']]){
    await samsung.locator('#matchSelect').selectOption(mid);
    await samsung.locator('#home').fill(a);await samsung.locator('#away').fill(b);
@@ -519,7 +552,7 @@ async function main(){
   });
   assert.equal(remote.late103A.version,1,'PC confirms A while Samsung is offline');
   assert.equal(remote.late103B.version,0,'B remains untouched while offline');
-  await phone.setOffline(false);
+  await setOffline(phone,false);
   await samsung.locator('#matchQueue').getByText('late103A : 0 en attente, 0 en cours, 1 conflit(s)',{exact:false}).waitFor({timeout:25000});
   await samsung.locator('#matchQueue').getByText('late103B : 0 en attente, 0 en cours, 0 conflit(s)',{exact:false}).waitFor({timeout:25000});
   await samsung.locator('#score').getByText('6 : 4').waitFor({timeout:20000});
@@ -559,7 +592,7 @@ async function main(){
   ];
   for(let round=0;round<flapRounds.length;round++){
    const scores=flapRounds[round];
-   await phone.setOffline(true);
+   await setOffline(phone,true);
    for(const {mid,a,b} of scores){
     await samsung.locator('#matchSelect').selectOption(mid);
     await samsung.locator('#home').fill(String(a));
@@ -571,7 +604,7 @@ async function main(){
     remote=(await ctx.database(databaseURL).ref('v2Trials/'+room+'/matches').once('value')).val();
    });
    for(const {mid} of scores)assert.equal(remote[mid].version,round,'No writes while offline: '+mid);
-   await phone.setOffline(false);
+   await setOffline(phone,false);
    for(const {mid,a,b} of scores){
     await samsung.locator('#matchSelect').selectOption(mid);
     await samsung.locator('#score').getByText(a+' : '+b).waitFor({timeout:25000});
@@ -601,8 +634,8 @@ async function main(){
   }
   // Deux reconnexions sans nouvelle saisie ne doivent PAS rejouer les reçus.
   for(let count=0;count<2;count++){
-   await phone.setOffline(true);
-   await phone.setOffline(false);
+   await setOffline(phone,true);
+   await setOffline(phone,false);
    await samsung.evaluate(()=>{window.dispatchEvent(new Event('pageshow'));});
   }
   await env.withSecurityRulesDisabled(async ctx=>{
@@ -729,6 +762,12 @@ async function main(){
   assert.equal(await desktop.locator('#conflicts').innerText(),'');
   assert.equal(await desktop.locator('#score').innerText(),'— : —');
   assert.deepEqual(errors,[],'No browser JavaScript errors');
+  if(tls){
+   const expected=origin.replace(/^https:/,'wss:');
+   for(const origins of websocketOrigins.values()){
+    assert.deepEqual([...new Set(origins)],[expected],'All browser database sockets must use the HTTPS bridge');
+   }
+  }
   console.log('OK MAJ96: formats and two identities, two independent matches, PC network loss, conflict isolation and rights');
  }finally{
   await Promise.allSettled([phone.close(),pc.close()]);
