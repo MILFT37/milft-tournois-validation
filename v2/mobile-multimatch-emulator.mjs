@@ -599,7 +599,9 @@ async function copyConflictReport(){
 }
 async function initialize(){
  // Cette interface n'est JAMAIS autorisée à se connecter à Firebase réel.
- if(!['127.0.0.1','localhost','::1'].includes(location.hostname)){
+ const lanPreview=isSecureContext&&location.protocol==='https:'&&
+  firebaseConfig.projectId==='demo-milft-v2-94'&&firebaseConfig.lanHost===location.hostname;
+ if(!['127.0.0.1','localhost','::1'].includes(location.hostname)&&!lanPreview){
   status('MAJ94 : accès réservé à Firebase Emulator en local.','error');return;
  }
  try{

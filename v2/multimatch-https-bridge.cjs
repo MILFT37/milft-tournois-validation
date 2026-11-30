@@ -25,11 +25,11 @@ function relayAuth(req,res,url){
  return true;
 }
 
-function relayDatabase(server,projectId){
+function relayDatabase(server,projectId,allowed){
  const sockets=new WebSocketServer({noServer:true});
  server.on('upgrade',(req,socket,head)=>{
   const url=new URL(req.url,'https://127.0.0.1');
-  if(url.pathname!=='/.ws'||url.searchParams.get('ns')!==projectId||
+  if(!allowed(req)||url.pathname!=='/.ws'||url.searchParams.get('ns')!==projectId||
    req.headers.origin!=='https://'+req.headers.host){socket.destroy();return;}
   sockets.handleUpgrade(req,socket,head,client=>{
    client.pause();

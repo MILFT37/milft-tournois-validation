@@ -24,3 +24,15 @@ node v2/start-multimatch-preview.cjs --https certificat.pem cle.pem
 L’interface est servie par défaut sur https://127.0.0.1:8048/v2/mobile-multimatch-emulator.html. Le navigateur envoie ses requêtes Auth et ses connexions WebSocket à cette même adresse. L’émulateur Auth et l’émulateur Database conservent leurs ports locaux et le relais limite les routes aux besoins de l’essai fictif.
 
 Le test automatisé utilise une clé temporaire et un certificat autosigné accepté dans ses navigateurs isolés. Pour l’essai Samsung, il reste à établir la confiance du certificat et à vérifier le transport sur le réseau du club. La MAJ115 écoute uniquement sur 127.0.0.1.
+
+## MAJ116 — Mode réseau privé préparé
+
+Pour un essai du transport sur le réseau du club, le PC et le Samsung doivent être sur le même réseau privé et utiliser des adresses IPv4 privées distinctes. Le certificat présenté par le PC doit couvrir son adresse IPv4 dans les SAN et être approuvé par les deux appareils. Le pare-feu Windows doit autoriser le port TCP 8048 sur le réseau privé depuis l’adresse du Samsung. Le certificat local de CI ne convient pas à cet essai.
+
+Au moment de la recette, indiquer les deux adresses dans la commande Node lancée par `emulators:exec` :
+
+```sh
+node v2/start-multimatch-preview.cjs --lan certificat.pem cle.pem IP_PC IP_SAMSUNG
+```
+
+Ouvrir la même adresse HTTPS affichée sur les deux appareils. Le serveur écoute sur l’adresse du PC et filtre l’adresse source avant de servir la page, Auth ou WebSocket. Auth et Database Emulator restent sur 127.0.0.1. Arrêter la commande après l’essai. L’activation sur le réseau du club et la confiance du certificat restent à vérifier sur place.

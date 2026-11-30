@@ -4,6 +4,9 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
+const os=require('node:os');
+const {execFileSync}=require('node:child_process');
+const {lanAccess}=require('../v2/multimatch-lan-access.cjs');
 const root=path.resolve(__dirname,'..');
 const read=file=>fs.readFileSync(path.join(root,file),'utf8');
 const check=(name,fn)=>{fn();process.stdout.write('OK MAJ107 — '+name+'\n');};
@@ -19,7 +22,7 @@ check('Auth et RTDB Emulator strictement en loopback',()=>{
 check('Interface multi-match inaccessible depuis une URL publique',()=>{
  const source=read('v2/mobile-multimatch-emulator.mjs');
  assert(source.includes("['127.0.0.1','localhost','::1'].includes(location.hostname)"),
-  'Missing loopback-only guard');
+  'Missing default loopback guard');
  assert(source.includes("import('./multimatch-emulator-sdk-test-only.mjs')"));
  assert(source.includes("import {firebaseConfig} from './multimatch-emulator-config-test-only.mjs'"));
  assert(!fs.existsSync(path.join(root,'v2/multimatch-emulator-sdk-test-only.mjs')),
@@ -30,14 +33,38 @@ check('Interface multi-match inaccessible depuis une URL publique',()=>{
 });
 check('Test E2E avec identités anonymes ém ulées, pas de vrais comptes Google'.replace(' ém ulées',' émulées'),()=>{
  const e2e=read('tests/v2-mobile-multimatch-emulator-e2e.cjs');
- assert(e2e.includes("const projectId='demo-milft-v2-94'"));
- assert(e2e.includes("signInAnonymously(auth)"),'Google login must remain mocked in Emulator');
- assert(e2e.includes("export class GoogleAuthProvider {}"),'Google provider must be stubbed');
+ const preview=read('v2/start-multimatch-preview.cjs');
+ assert(preview.includes("const projectId='demo-milft-v2-94'"));
+ assert(preview.includes("signInAnonymously(auth)"),'Google login must remain mocked in Emulator');
+ assert(preview.includes("export class GoogleAuthProvider {}"),'Google provider must be stubbed');
  assert(e2e.includes('uidMobile!==uidPc'),'Distinct simulated identities are required');
  assert(e2e.includes("await context.route('**/*'"),'All browser requests need an allowlist');
  assert(e2e.includes("return route.abort()"),'Unknown network requests must be blocked');
  assert(e2e.includes("'/v2/mobile-multimatch-emulator.html'"));
- assert(e2e.includes("'/v2/outbox-multimatch-emulator.js'"));
+ assert(preview.includes("'/v2/outbox-multimatch-emulator.js'"));
+});
+check('Accès LAN limité au PC et au Samsung, avec certificat correspondant',()=>{
+ const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'milft-lan-'));
+ try{
+  const pc='192.168.10.20',samsung='192.168.10.21';
+  const cert=path.join(scratch,'cert.pem'),key=path.join(scratch,'key.pem');
+  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+   '-subj','/CN='+pc,'-addext','subjectAltName=IP:'+pc,'-out',cert,'-keyout',key],
+   {stdio:'ignore'});
+  const tls={cert:fs.readFileSync(cert),key:fs.readFileSync(key)};
+  assert.throws(()=>lanAccess({pc,samsung}));
+  assert.throws(()=>lanAccess({pc:'0.0.0.0',samsung},tls));
+  assert.throws(()=>lanAccess({pc,samsung:pc},tls));
+  assert.throws(()=>lanAccess({pc:'192.168.10.22',samsung},tls));
+  const allow=lanAccess({pc,samsung},tls);
+  for(const [remoteAddress,host,expected] of [
+   [pc,pc+':8048',true],[samsung,pc+':8048',true],
+   ['192.168.10.22',pc+':8048',false],[samsung,'localhost:8048',false],
+   [samsung,pc+':8049',false],['127.0.0.1',pc+':8048',false]
+  ]){
+   assert.equal(allow({socket:{remoteAddress},headers:{host}},8048),expected);
+  }
+ }finally{fs.rmSync(scratch,{recursive:true,force:true});}
 });
 check('Aucune publication du prototype multi-match via GitHub Pages',()=>{
  const deploy=read('.github/workflows/milft-pages-deploy.yml');

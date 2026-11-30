@@ -22,7 +22,11 @@ const config={
  apiKey:'emulator-test-only',authDomain:projectId+'.firebaseapp.com',
  databaseURL,projectId,appId:'1:123:web:milft-emulator-only'
 };
-async function startMultimatchPreview(port=0,tls){
+async function startMultimatchPreview(port=0,tls,lan){
+ const {lanAccess}=require('./multimatch-lan-access.cjs');
+ const access=lan?lanAccess(lan,tls):null;
+ const host=lan?.pc||'127.0.0.1';
+ const allowed=request=>!access||access(request,server.address().port);
  const bridge=tls?require('./multimatch-https-bridge.cjs'):null;
  const bundle=await build({stdin:{contents:fixture(Boolean(tls)),resolveDir:root,
    sourcefile:'multimatch-fixture.mjs'},bundle:true,write:false,
@@ -30,12 +34,13 @@ async function startMultimatchPreview(port=0,tls){
  const routes=new Map([
   ['/v2/multimatch-emulator-sdk-test-only.mjs',bundle.outputFiles[0].text],
   ['/v2/multimatch-emulator-config-test-only.mjs',tls
-   ? 'export const firebaseConfig={...'+JSON.stringify(config)+',databaseURL:location.origin+"?ns='+namespace+'"};'
+   ? 'export const firebaseConfig={...'+JSON.stringify(config)+',databaseURL:location.origin+"?ns='+namespace+'",lanHost:'+JSON.stringify(lan?.pc??null)+'};'
    : 'export const firebaseConfig='+JSON.stringify(config)+';']
  ]);
  const allow=new Set(['/v2/mobile-multimatch-emulator.html',
   '/v2/mobile-multimatch-emulator.mjs','/v2/score-formats-emulator.mjs','/v2/draft-multimatch-emulator.mjs','/v2/outbox-multimatch-emulator.js']);
  const serve=(req,res)=>{
+  if(!allowed(req)){res.writeHead(403).end();return;}
   const url=new URL(req.url,'http://127.0.0.1'),name=url.pathname;
   if(bridge?.relayAuth(req,res,url))return;
   if(req.method!=='GET'){res.writeHead(405).end();return;}
@@ -45,12 +50,12 @@ async function startMultimatchPreview(port=0,tls){
   res.writeHead(200,{'Content-Type':name.endsWith('.html')?'text/html':'text/javascript','Cache-Control':'no-store'}).end(bytes);
  };
  const server=tls?https.createServer(tls,serve):http.createServer(serve);
- if(bridge)bridge.relayDatabase(server,namespace);
+ if(bridge)bridge.relayDatabase(server,namespace,allowed);
  await new Promise((resolve,reject)=>{
   server.once('error',reject);
-  server.listen(port,'127.0.0.1',resolve);
+  server.listen(port,host,resolve);
  });
- const origin=(tls?'https':'http')+'://127.0.0.1:'+server.address().port;
+ const origin=(tls?'https':'http')+'://'+host+':'+server.address().port;
  return {server,origin};
 }
 module.exports={projectId,databaseURL,startMultimatchPreview};
@@ -59,8 +64,13 @@ if(require.main===module){
  Promise.resolve().then(()=>{
   const args=process.argv.slice(2);
   if(!args.length)return startMultimatchPreview(8048);
-  if(args.length!==3||args[0]!=='--https')throw Error('Usage : node v2/start-multimatch-preview.cjs [--https certificat.pem cle.pem]');
-  return startMultimatchPreview(8048,{cert:fs.readFileSync(args[1]),key:fs.readFileSync(args[2])});
+  const [mode,cert,key,pc,samsung]=args;
+  if((mode==='--https'&&args.length!==3)||(mode==='--lan'&&args.length!==5)||
+     !['--https','--lan'].includes(mode)){
+   throw Error('Usage : node v2/start-multimatch-preview.cjs [--https certificat.pem cle.pem | --lan certificat.pem cle.pem IP_PC IP_SAMSUNG]');
+  }
+  return startMultimatchPreview(8048,{cert:fs.readFileSync(cert),key:fs.readFileSync(key)},
+   mode==='--lan'?{pc,samsung}:undefined);
  }).then(({origin})=>{
   console.log('MILFT Tournois V2 — essai fictif : '+origin+'/v2/mobile-multimatch-emulator.html');
  }).catch(error=>{console.error(error);process.exitCode=1;});
