@@ -5,6 +5,7 @@ on:
     paths:
       - 'v2/mobile-multimatch-emulator.html'
       - 'v2/mobile-multimatch-emulator.mjs'
+      - 'v2/start-multimatch-preview.cjs'
       - 'v2/outbox-multimatch-emulator.js'
       - 'v2/score-formats-emulator.mjs'
       - 'v2/draft-multimatch-emulator.mjs'
